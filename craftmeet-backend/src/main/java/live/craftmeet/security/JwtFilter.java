@@ -1,37 +1,37 @@
 package live.craftmeet.security;
 
-import java.io.IOException;
-import java.util.List;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.UUID;
-
+import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-
-import org.jspecify.annotations.NonNull;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.http.MediaType;
-import org.springframework.stereotype.Component;
-import org.springframework.web.filter.OncePerRequestFilter;
-
-import io.jsonwebtoken.Claims;
 import live.craftmeet.authentication.jwt.InvalidJwtException;
 import live.craftmeet.authentication.jwt.JwtType;
 import live.craftmeet.authentication.service.JwtService;
 import live.craftmeet.exception.ErrorCode;
 import live.craftmeet.exception.ErrorResponse;
 import live.craftmeet.user.utils.Constants;
+import org.jspecify.annotations.NonNull;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Component
 public class JwtFilter extends OncePerRequestFilter {
 
 	private final JwtService jwtService;
 	private static final String ERROR_MESSAGE = "Invalid, missing or expired access token";
+	private static final Pattern WEBSOCKET_PATH = Pattern.compile("^/meetings/live/[^/]+/(host|participant)$");
 	private static final List<String> SHOULD_NOT_FILTER = List.of("/signup", "/verify", "/forgot-password",
 			"/reset-password", "/login", "/refresh", "/logout", "/google");
 	private final ObjectMapper objectMapper;
@@ -85,12 +85,15 @@ public class JwtFilter extends OncePerRequestFilter {
 	 *
 	 * @param request
 	 *                    the HTTP request whose servlet path is checked
-	 * @return true if the servlet path starts with any configured prefix, false
+	 * @return true if the servlet path matches with any configured prefix, false
 	 *         otherwise
 	 */
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
 		String path = request.getServletPath();
+		if (WEBSOCKET_PATH.matcher(path).matches()) {
+			return true;
+		}
 		for (String p : SHOULD_NOT_FILTER) {
 			if (path.startsWith(p)) {
 				return true;
