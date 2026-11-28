@@ -1,26 +1,26 @@
 package live.craftmeet.live.service;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtBuilder;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import live.craftmeet.authentication.jwt.JwtConfig;
+import live.craftmeet.live.exception.ParticipantAuthenticationError;
+import live.craftmeet.live.repository.ParticipantRepository;
+import org.springframework.stereotype.Service;
+
 import java.time.Instant;
 import java.util.Date;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import io.jsonwebtoken.JwtException;
-import org.springframework.stereotype.Service;
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.JwtBuilder;
-import io.jsonwebtoken.Jwts;
-import live.craftmeet.authentication.jwt.JwtConfig;
-import live.craftmeet.live.exception.ParticipantAuthenticationError;
-import live.craftmeet.live.repository.ParticipantRepository;
-
 @Service
-public class ParticipantJwtService {
+public class JwtService {
 
 	private final JwtConfig jwtConfig;
 	private final ParticipantRepository participantRepository;
 
-	public ParticipantJwtService(JwtConfig jwtConfig, ParticipantRepository participantRepository) {
+	public JwtService(JwtConfig jwtConfig, ParticipantRepository participantRepository) {
 		this.jwtConfig = jwtConfig;
 		this.participantRepository = participantRepository;
 	}
