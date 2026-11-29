@@ -84,7 +84,11 @@ public class LiveJwtService {
 			if (!participantRepository.existsById(participantId)) {
 				throw new IllegalArgumentException("Participant does not exist");
 			}
-			UUID claimsMeetingId = claims.get("meetingId", UUID.class);
+			String claimsMeetingIdStr = claims.get("meetingId", String.class);
+			if (claimsMeetingIdStr == null) {
+				throw new IllegalArgumentException("JWT meeting ID is missing");
+			}
+			UUID claimsMeetingId = UUID.fromString(claimsMeetingIdStr);
 			if (!claimsMeetingId.equals(meetingId)) {
 				throw new IllegalArgumentException("JWT meeting ID does not match");
 			}
