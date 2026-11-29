@@ -45,7 +45,7 @@ public class CacheService {
 			return 1
 			""";
 
-	private static final String ADD_BLOCKED_USER_SCRIPT = """
+	private static final String ADD_BLOCKED_PARTICIPANT_SCRIPT = """
 			local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
 			if expiresAt == -2 then
 			    return 0
@@ -243,24 +243,25 @@ public class CacheService {
 	}
 
 	/**
-	 * Atomically blocks a user if the meeting entry exists. If the meeting has an
-	 * expiration, the blocked users set receives the same expiration time.
+	 * Atomically blocks a participant if the meeting entry exists. If the meeting
+	 * has an expiration, the blocked participants set receives the same expiration
+	 * time.
 	 *
 	 * @param meetingId
 	 *                      the meeting identifier
-	 * @param userId
-	 *                      the user identifier
+	 * @param participantId
+	 *                      the participant identifier
 	 */
-	public void addBlockedUserToActiveMeeting(UUID meetingId, String userId) {
+	public void addBlockedParticipantToActiveMeeting(UUID meetingId, String participantId) {
 		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
 
 		redissonClient.getScript(JSON_JACKSON_CODEC).eval(
 				meetingKey,
 				RScript.Mode.READ_WRITE,
-				ADD_BLOCKED_USER_SCRIPT,
+				ADD_BLOCKED_PARTICIPANT_SCRIPT,
 				RScript.ReturnType.BOOLEAN,
 				List.of(meetingKey, key(BLOCKED_PARTICIPANTS_PREFIX, meetingId)),
-				userId);
+				participantId);
 	}
 
 	/**
@@ -289,18 +290,18 @@ public class CacheService {
 	}
 
 	/**
-	 * Checks whether a user is in a meeting's blocked users set.
+	 * Checks whether a participant is in a meeting's blocked participants set.
 	 *
 	 * @param meetingId
 	 *                      the meeting identifier
-	 * @param userId
-	 *                      the user identifier
-	 * @return true if the user is in the set, false otherwise
+	 * @param participantId
+	 *                      the participant identifier
+	 * @return true if the participant is in the set, false otherwise
 	 */
-	public boolean isBlockedUserInActiveMeeting(UUID meetingId, String userId) {
-		RSet<String> blockedUsers = redissonClient.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId),
+	public boolean isBlockedParticipantInActiveMeeting(UUID meetingId, String participantId) {
+		RSet<String> blockedParticipants = redissonClient.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId),
 				JSON_JACKSON_CODEC);
-		return blockedUsers.contains(userId);
+		return blockedParticipants.contains(participantId);
 	}
 
 	/**
