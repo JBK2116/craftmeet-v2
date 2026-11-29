@@ -1,0 +1,329 @@
+package live.craftmeet.live.service;
+
+import live.craftmeet.live.dto.response.ResponseResponse;
+import org.redisson.api.*;
+import org.redisson.codec.JsonJackson3Codec;
+import org.springframework.stereotype.Service;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Manages the Redis cache for active meetings. A meeting's data keys share a
+ * hashtag, so they map to the same Redis Cluster slot.
+ */
+@Service
+public class CacheService {
+
+	private static final String ACTIVE_MEETINGS_PREFIX = "meetings:active:";
+	private static final String RESPONSES_PREFIX = "responses:active:";
+	private static final String BLOCKED_PARTICIPANTS_PREFIX = "blocked-participants:active:";
+	private static final String PARTICIPANT_NAMES_PREFIX = "participant-names:active:";
+
+	private static final String START_MEETING_SCRIPT = """
+			if redis.call('EXISTS', KEYS[1]) == 0 then
+			    return 0
+			end
+			redis.call('HSET', KEYS[1], ARGV[1], ARGV[2], ARGV[3], ARGV[4])
+			local ttlMs = tonumber(ARGV[5])
+			if ttlMs >= 0 and redis.call('PTTL', KEYS[1]) == -1 then
+			    redis.call('PEXPIRE', KEYS[1], ttlMs)
+			end
+			return 1
+			""";
+
+	private static final String ADD_RESPONSE_SCRIPT = """
+			local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+			if expiresAt == -2 then
+			    return 0
+			end
+			redis.call('RPUSH', KEYS[2], ARGV[1])
+			if expiresAt > 0 then
+			    redis.call('PEXPIREAT', KEYS[2], expiresAt)
+			end
+			return 1
+			""";
+
+	private static final String ADD_BLOCKED_USER_SCRIPT = """
+			local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+			if expiresAt == -2 then
+			    return 0
+			end
+			redis.call('SADD', KEYS[2], ARGV[1])
+			if expiresAt > 0 then
+			    redis.call('PEXPIREAT', KEYS[2], expiresAt)
+			end
+			return 1
+			""";
+
+	private static final String ADD_PARTICIPANT_NAME_SCRIPT = """
+			local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+			if expiresAt == -2 then
+			    return 0
+			end
+			local added = redis.call('SADD', KEYS[2], ARGV[1])
+			if expiresAt > 0 then
+			    redis.call('PEXPIREAT', KEYS[2], expiresAt)
+			end
+			return added
+			""";
+
+	private static final JsonJackson3Codec JSON_JACKSON_CODEC = new JsonJackson3Codec();
+	private static final BatchOptions ATOMIC_BATCH_OPTIONS = BatchOptions.defaults()
+			.executionMode(BatchOptions.ExecutionMode.REDIS_WRITE_ATOMIC);
+
+	private final RedissonClient redissonClient;
+
+	/**
+	 * Creates the cache service.
+	 *
+	 * @param redissonClient
+	 *                           the client used to access Redis
+	 */
+	public CacheService(RedissonClient redissonClient) {
+		this.redissonClient = redissonClient;
+	}
+
+	/**
+	 * Builds a key using the meeting identifier as its Redis Cluster hashtag.
+	 *
+	 * @param prefix
+	 *                      the key prefix
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return the prefix followed by the identifier in braces
+	 */
+	private static String key(String prefix, UUID meetingId) {
+		return prefix + "{" + meetingId + "}";
+	}
+
+	/**
+	 * Returns a meeting map bound to a batch.
+	 *
+	 * @param batch
+	 *                      the Redis batch
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return the asynchronous meeting map
+	 */
+	private RMapAsync<String, Object> getMeetingMapAsync(RBatch batch, UUID meetingId) {
+		return batch.getMap(key(ACTIVE_MEETINGS_PREFIX, meetingId), JSON_JACKSON_CODEC);
+	}
+
+	/**
+	 * Returns a meeting map.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return the meeting map
+	 */
+	private RMap<String, Object> getMeetingMap(UUID meetingId) {
+		return redissonClient.getMap(key(ACTIVE_MEETINGS_PREFIX, meetingId), JSON_JACKSON_CODEC);
+	}
+
+	/**
+	 * Atomically stores the host identifier and sets the meeting's time-to-live.
+	 * Other fields in an existing meeting entry are retained.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @param hostId
+	 *                      the host identifier
+	 * @param ttl
+	 *                      the time-to-live for the meeting entry
+	 */
+	public void createActiveMeeting(UUID meetingId, UUID hostId, Duration ttl) {
+		RBatch batch = redissonClient.createBatch(ATOMIC_BATCH_OPTIONS);
+		RMapAsync<String, Object> meetingMap = getMeetingMapAsync(batch, meetingId);
+
+		meetingMap.putAsync("hostId", hostId);
+		meetingMap.expireAsync(ttl);
+		batch.execute();
+	}
+
+	/**
+	 * Atomically sets the current question and start time if the meeting entry
+	 * exists. Applies the time-to-live only if one is supplied and the entry has no
+	 * expiration.
+	 *
+	 * @param meetingId
+	 *                       the meeting identifier
+	 * @param questionId
+	 *                       the current question identifier
+	 * @param ttl
+	 *                       the non-negative time-to-live, or null to leave
+	 *                       expiration unchanged
+	 * @throws ArithmeticException
+	 *                                 if the time-to-live in milliseconds does not
+	 *                                 fit in an int
+	 */
+	public void startActiveMeeting(UUID meetingId, UUID questionId, Duration ttl) {
+		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
+		// Integer keeps the JSON a plain number
+		int ttlMs = ttl == null ? -1 : Math.toIntExact(ttl.toMillis());
+
+		redissonClient.getScript(JSON_JACKSON_CODEC).eval(
+				meetingKey,
+				RScript.Mode.READ_WRITE,
+				START_MEETING_SCRIPT,
+				RScript.ReturnType.BOOLEAN,
+				List.of(meetingKey),
+				"currentQuestionId", questionId,
+				"startedAt", Instant.now(),
+				ttlMs);
+	}
+
+	/**
+	 * Atomically updates the current question if that field already exists.
+	 *
+	 * @param meetingId
+	 *                       the meeting identifier
+	 * @param questionId
+	 *                       the new question identifier
+	 */
+	public void setActiveMeetingQuestion(UUID meetingId, UUID questionId) {
+		getMeetingMap(meetingId).fastPutIfExists("currentQuestionId", questionId);
+	}
+
+	/**
+	 * Atomically appends a response if the meeting entry exists. If the meeting has
+	 * an expiration, the response list receives the same expiration time.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @param response
+	 *                      the response to append
+	 */
+	public void addResponseToActiveMeeting(UUID meetingId, ResponseResponse response) {
+		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
+
+		redissonClient.getScript(JSON_JACKSON_CODEC).eval(
+				meetingKey,
+				RScript.Mode.READ_WRITE,
+				ADD_RESPONSE_SCRIPT,
+				RScript.ReturnType.BOOLEAN,
+				List.of(meetingKey, key(RESPONSES_PREFIX, meetingId)),
+				response);
+	}
+
+	/**
+	 * Retrieves the cached responses for a meeting.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return the responses, or an empty list if none are cached
+	 */
+	public List<ResponseResponse> getResponsesForActiveMeeting(UUID meetingId) {
+		RList<ResponseResponse> responsesList = redissonClient.getList(key(RESPONSES_PREFIX, meetingId),
+				JSON_JACKSON_CODEC);
+		return responsesList.readAll();
+	}
+
+	/**
+	 * Atomically blocks a user if the meeting entry exists. If the meeting has an
+	 * expiration, the blocked users set receives the same expiration time.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @param userId
+	 *                      the user identifier
+	 */
+	public void addBlockedUserToActiveMeeting(UUID meetingId, String userId) {
+		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
+
+		redissonClient.getScript(JSON_JACKSON_CODEC).eval(
+				meetingKey,
+				RScript.Mode.READ_WRITE,
+				ADD_BLOCKED_USER_SCRIPT,
+				RScript.ReturnType.BOOLEAN,
+				List.of(meetingKey, key(BLOCKED_PARTICIPANTS_PREFIX, meetingId)),
+				userId);
+	}
+
+	/**
+	 * Adds the given participant name to the active meeting identified by the
+	 * specified meeting identifier.
+	 *
+	 * @param meetingId
+	 *                            the identifier of the active meeting to which the
+	 *                            participant name is added
+	 * @param participantName
+	 *                            the name of the participant to add to the active
+	 *                            meeting
+	 * @return true if the participant name was added to the active meeting, false
+	 *         if it was already present
+	 */
+	public boolean addParticipantNameToActiveMeeting(UUID meetingId, String participantName) {
+		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
+
+		return redissonClient.getScript(JSON_JACKSON_CODEC).eval(
+				meetingKey,
+				RScript.Mode.READ_WRITE,
+				ADD_PARTICIPANT_NAME_SCRIPT,
+				RScript.ReturnType.BOOLEAN,
+				List.of(meetingKey, key(PARTICIPANT_NAMES_PREFIX, meetingId)),
+				participantName);
+	}
+
+	/**
+	 * Checks whether a user is in a meeting's blocked users set.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @param userId
+	 *                      the user identifier
+	 * @return true if the user is in the set, false otherwise
+	 */
+	public boolean isBlockedUserInActiveMeeting(UUID meetingId, String userId) {
+		RSet<String> blockedUsers = redissonClient.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId),
+				JSON_JACKSON_CODEC);
+		return blockedUsers.contains(userId);
+	}
+
+	/**
+	 * Checks whether the specified participant name is present in the active
+	 * meeting.
+	 *
+	 * @param meetingId
+	 *                            the identifier of the active meeting
+	 * @param participantName
+	 *                            the participant name to check
+	 * @return true if the participant name is present in the active meeting, false
+	 *         otherwise
+	 */
+	public boolean isParticipantNameInActiveMeeting(UUID meetingId, String participantName) {
+		RSet<String> participantNames = redissonClient.getSet(key(PARTICIPANT_NAMES_PREFIX, meetingId),
+				JSON_JACKSON_CODEC);
+		return participantNames.contains(participantName);
+	}
+
+	/**
+	 * Atomically deletes the meeting entry, responses, blocked users and
+	 * participant names.
+	 * 
+	 * @param meetingId
+	 *                      the meeting identifier
+	 */
+	public void clearActiveMeeting(UUID meetingId) {
+		RBatch batch = redissonClient.createBatch(ATOMIC_BATCH_OPTIONS);
+		getMeetingMapAsync(batch, meetingId).deleteAsync();
+		batch.getList(key(RESPONSES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
+		batch.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
+		batch.getSet(key(PARTICIPANT_NAMES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
+		batch.execute();
+	}
+
+	/**
+	 * Checks whether a meeting entry exists in the cache, whether or not the
+	 * meeting has been started.
+	 *
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return true if the entry exists, false otherwise
+	 */
+	public boolean isMeetingActive(UUID meetingId) {
+		return getMeetingMap(meetingId).isExists();
+	}
+
+}
