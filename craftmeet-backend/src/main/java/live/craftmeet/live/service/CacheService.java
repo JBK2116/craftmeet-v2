@@ -62,11 +62,15 @@ public class CacheService {
 			if expiresAt == -2 then
 			    return 0
 			end
-			local added = redis.call('SADD', KEYS[2], ARGV[1])
+			local existed = redis.call('HEXISTS', KEYS[2], ARGV[1])
+			redis.call('HINCRBY', KEYS[2], ARGV[1], 1)
 			if expiresAt > 0 then
 			    redis.call('PEXPIREAT', KEYS[2], expiresAt)
 			end
-			return added
+			if existed == 1 then
+			    return 0
+			end
+			return 1
 			""";
 
 	private static final JsonJackson3Codec JSON_JACKSON_CODEC = new JsonJackson3Codec();
@@ -282,20 +286,21 @@ public class CacheService {
 	}
 
 	/**
-	 * Checks whether the specified participant name is present in the active
-	 * meeting.
+	 * Returns the count associated with the specified participant name in the
+	 * active meeting.
 	 *
 	 * @param meetingId
-	 *                            the identifier of the active meeting
+	 *                            the identifier of the meeting to check
 	 * @param participantName
-	 *                            the participant name to check
-	 * @return true if the participant name is present in the active meeting, false
-	 *         otherwise
+	 *                            the participant name to look up in the active
+	 *                            meeting
+	 * @return the count associated with the participant name, or 0 if the
+	 *         participant name is not present
 	 */
-	public boolean isParticipantNameInActiveMeeting(UUID meetingId, String participantName) {
-		RSet<String> participantNames = redissonClient.getSet(key(PARTICIPANT_NAMES_PREFIX, meetingId),
+	public int getParticipantNameCountInActiveMeeting(UUID meetingId, String participantName) {
+		RMap<String, Integer> participantNames = redissonClient.getMap(key(PARTICIPANT_NAMES_PREFIX, meetingId),
 				JSON_JACKSON_CODEC);
-		return participantNames.contains(participantName);
+		return participantNames.getOrDefault(participantName, 0);
 	}
 
 	/**
@@ -310,7 +315,7 @@ public class CacheService {
 		getMeetingMapAsync(batch, meetingId).deleteAsync();
 		batch.getList(key(RESPONSES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
 		batch.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
-		batch.getSet(key(PARTICIPANT_NAMES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
+		batch.getMap(key(PARTICIPANT_NAMES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
 		batch.execute();
 	}
 
