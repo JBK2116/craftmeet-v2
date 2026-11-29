@@ -15,12 +15,12 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @Service
-public class JwtService {
+public class LiveJwtService {
 
 	private final JwtConfig jwtConfig;
 	private final ParticipantRepository participantRepository;
 
-	public JwtService(JwtConfig jwtConfig, ParticipantRepository participantRepository) {
+	public LiveJwtService(JwtConfig jwtConfig, ParticipantRepository participantRepository) {
 		this.jwtConfig = jwtConfig;
 		this.participantRepository = participantRepository;
 	}
