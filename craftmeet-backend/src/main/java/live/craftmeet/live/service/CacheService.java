@@ -147,6 +147,24 @@ public class CacheService {
 	}
 
 	/**
+	 * Retrieves the host identifier for an active meeting.
+	 * 
+	 * @param meetingId
+	 *                      The UUID of the meeting for which to retrieve the host
+	 *                      identifier.
+	 * @return The host identifier as a String, or null if the meeting does not
+	 *         exist or the host identifier is not set.
+	 */
+	public String getActiveMeetingHost(UUID meetingId) {
+		RMap<String, Object> meetingMap = getMeetingMap(meetingId);
+		Object hostIdObj = meetingMap.get("hostId");
+		if (hostIdObj instanceof String hostIdStr) {
+			return hostIdStr;
+		}
+		return null;
+	}
+
+	/**
 	 * Atomically sets the current question and start time if the meeting entry
 	 * exists. Applies the time-to-live only if one is supplied and the entry has no
 	 * expiration.
