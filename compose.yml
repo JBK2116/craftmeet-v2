@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: local
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: craftmeet
+    ports:
+      - "5433:5432"
+    volumes:
+      - "pgdata:/var/lib/postgresql/data" # persists data for local development
+
+volumes:
+  pgdata:
+
