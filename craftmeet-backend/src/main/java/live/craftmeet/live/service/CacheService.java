@@ -2,6 +2,7 @@ package live.craftmeet.live.service;
 
 import live.craftmeet.live.dto.response.ResponseResponse;
 import org.redisson.api.*;
+import org.redisson.client.codec.StringCodec;
 import org.redisson.codec.JsonJackson3Codec;
 import org.springframework.stereotype.Service;
 import java.time.Duration;
@@ -20,6 +21,7 @@ public class CacheService {
 	private static final String RESPONSES_PREFIX = "responses:active:";
 	private static final String BLOCKED_PARTICIPANTS_PREFIX = "blocked-participants:active:";
 	private static final String PARTICIPANT_NAMES_PREFIX = "participant-names:active:";
+	private static final String ACTIVE_CONNECTIONS_PREFIX = "connections:active:";
 
 	private static final String START_MEETING_SCRIPT = """
 			if redis.call('EXISTS', KEYS[1]) == 0 then
@@ -73,7 +75,23 @@ public class CacheService {
 			return 1
 			""";
 
+	private static final String ADD_ACTIVE_CONNECTION_SCRIPT = """
+			local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+			if expiresAt == -2 then
+			    return -1
+			end
+			local added = redis.call('SADD', KEYS[2], ARGV[1])
+			if added == 0 then
+			    return 0
+			end
+			if expiresAt > 0 then
+			    redis.call('PEXPIREAT', KEYS[2], expiresAt)
+			end
+			return 1
+			""";
+
 	private static final JsonJackson3Codec JSON_JACKSON_CODEC = new JsonJackson3Codec();
+	private static final StringCodec STRING_CODEC = new StringCodec();
 	private static final BatchOptions ATOMIC_BATCH_OPTIONS = BatchOptions.defaults()
 			.executionMode(BatchOptions.ExecutionMode.REDIS_WRITE_ATOMIC);
 
@@ -124,6 +142,18 @@ public class CacheService {
 	 */
 	private RMap<String, Object> getMeetingMap(UUID meetingId) {
 		return redissonClient.getMap(key(ACTIVE_MEETINGS_PREFIX, meetingId), JSON_JACKSON_CODEC);
+	}
+
+	/**
+	 * Gets the set of active WebSocket connection identifiers for a given meeting.
+	 * 
+	 * @param meetingId
+	 *                      the meeting identifier
+	 * @return The set of active WebSocket connection identifiers for the specified
+	 *         meeting.
+	 */
+	private RSet<String> getActiveConnections(UUID meetingId) {
+		return redissonClient.getSet(key(ACTIVE_CONNECTIONS_PREFIX, meetingId), STRING_CODEC);
 	}
 
 	/**
@@ -243,14 +273,37 @@ public class CacheService {
 	}
 
 	/**
+	 * Adds a WebSocket connection identifier to the set of active connections for a
+	 * meeting
+	 * 
+	 * @param meetingId
+	 *                         The meeting identifier
+	 * @param connectionId
+	 *                         The connection identifier to add
+	 * @return The result of the operation: 1 if the connection was added, 0 if it
+	 *         was already present, and -1 if the meeting entry does not exist
+	 */
+	public long addActiveConnection(UUID meetingId, String connectionId) {
+		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
+
+		return redissonClient.getScript(STRING_CODEC).eval(
+				meetingKey,
+				RScript.Mode.READ_WRITE,
+				ADD_ACTIVE_CONNECTION_SCRIPT,
+				RScript.ReturnType.LONG,
+				List.of(meetingKey, key(ACTIVE_CONNECTIONS_PREFIX, meetingId)),
+				connectionId);
+	}
+
+	/**
 	 * Atomically blocks a participant if the meeting entry exists. If the meeting
 	 * has an expiration, the blocked participants set receives the same expiration
 	 * time.
 	 *
 	 * @param meetingId
-	 *                      the meeting identifier
+	 *                          the meeting identifier
 	 * @param participantId
-	 *                      the participant identifier
+	 *                          the participant identifier
 	 */
 	public void addBlockedParticipantToActiveMeeting(UUID meetingId, String participantId) {
 		String meetingKey = key(ACTIVE_MEETINGS_PREFIX, meetingId);
@@ -293,9 +346,9 @@ public class CacheService {
 	 * Checks whether a participant is in a meeting's blocked participants set.
 	 *
 	 * @param meetingId
-	 *                      the meeting identifier
+	 *                          the meeting identifier
 	 * @param participantId
-	 *                      the participant identifier
+	 *                          the participant identifier
 	 * @return true if the participant is in the set, false otherwise
 	 */
 	public boolean isBlockedParticipantInActiveMeeting(UUID meetingId, String participantId) {
@@ -323,6 +376,37 @@ public class CacheService {
 	}
 
 	/**
+	 * Atomically removes a WebSocket connection identifier from the set of active
+	 * connections for a meeting.
+	 * <p>
+	 * If the meeting entry does not exist, this operation has no effect.
+	 * 
+	 * @param meetingId
+	 *                         The meeting identifier
+	 * @param connectionId
+	 *                         The connection identifier to remove
+	 */
+	public void removeActiveConnectionFromMeeting(UUID meetingId, String connectionId) {
+		RSet<String> activeConnections = getActiveConnections(meetingId);
+		activeConnections.remove(connectionId);
+	}
+
+	/**
+	 * Checks whether a WebSocket connection identifier is present in the set of
+	 * active connections for a meeting.
+	 *
+	 * @param meetingId
+	 *                         The meeting identifier
+	 * @param connectionId
+	 *                         The connection identifier to check
+	 * @return true if the connection identifier is present, false otherwise
+	 */
+	public boolean hasActiveConnection(UUID meetingId, String connectionId) {
+		RSet<String> activeConnections = getActiveConnections(meetingId);
+		return activeConnections.contains(connectionId);
+	}
+
+	/**
 	 * Atomically deletes the meeting entry, responses, blocked users and
 	 * participant names.
 	 * 
@@ -335,6 +419,7 @@ public class CacheService {
 		batch.getList(key(RESPONSES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
 		batch.getSet(key(BLOCKED_PARTICIPANTS_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
 		batch.getMap(key(PARTICIPANT_NAMES_PREFIX, meetingId), JSON_JACKSON_CODEC).deleteAsync();
+		batch.getMap(key(ACTIVE_CONNECTIONS_PREFIX, meetingId), STRING_CODEC).deleteAsync();
 		batch.execute();
 	}
 
