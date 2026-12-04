@@ -99,7 +99,7 @@ public class WebsocketInterceptor implements HandshakeInterceptor {
 			}
 			attributes.put("meetingId", meetingId);
 			attributes.put("role", "host");
-			attributes.put("userId", claims.getSubject());
+			attributes.put("userId", UUID.fromString(claims.getSubject()));
 			return true;
 		} catch (InvalidJwtException e) {
 			response.setStatusCode(HttpStatus.UNAUTHORIZED);
@@ -134,7 +134,7 @@ public class WebsocketInterceptor implements HandshakeInterceptor {
 			}
 			attributes.put("meetingId", meetingId);
 			attributes.put("role", "participant");
-			attributes.put("userId", participantId.toString());
+			attributes.put("userId", participantId);
 			return true;
 		} catch (ParticipantAuthenticationError e) {
 			response.setStatusCode(HttpStatus.UNAUTHORIZED);
